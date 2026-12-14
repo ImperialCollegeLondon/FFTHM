@@ -1,0 +1,366 @@
+diff --git a/CMakeLists_files.cmake b/CMakeLists_files.cmake
+index b44db23..80e882b 100644
+--- a/CMakeLists_files.cmake
++++ b/CMakeLists_files.cmake
+@@ -1462,6 +1462,7 @@ list(APPEND PUBLIC_HEADER_FILES
+   opm/material/fluidmatrixinteractions/EclHysteresisConfig.hpp
+   opm/material/fluidmatrixinteractions/EclHysteresisTwoPhaseLaw.hpp
+   opm/material/fluidmatrixinteractions/EclHysteresisTwoPhaseLawParams.hpp
++  opm/material/fluidmatrixinteractions/EclSphystGlobal.hpp
+   opm/material/fluidmatrixinteractions/EclMaterialLawHystParams.hpp
+   opm/material/fluidmatrixinteractions/EclMaterialLawInitParams.hpp
+   opm/material/fluidmatrixinteractions/EclMaterialLawManager.hpp
+diff --git a/opm/input/eclipse/share/keywords/900_OPM/S/SPHYST b/opm/input/eclipse/share/keywords/900_OPM/S/SPHYST
+new file mode 100644
+index 0000000..d19d299
+--- /dev/null
++++ b/opm/input/eclipse/share/keywords/900_OPM/S/SPHYST
+@@ -0,0 +1,55 @@
++{
++  "name": "SPHYST",
++  "sections": ["PROPS"],
++  "size": 1,
++  "items": [
++    {
++      "item": 1,
++      "name": "AlphaSP",
++      "value_type": "DOUBLE",
++      "default": 0.0,
++      "min": 0.0,
++      "max": 1.0,
++      "dimension": "1",
++      "comment": "0 <= AlphaSP <= 1"
++    },
++    {
++      "item": 2,
++      "name": "BetaSP",
++      "value_type": "DOUBLE",
++      "default": 0.0,
++      "min": 0.0,
++      "dimension": "1",
++      "comment": "BetaSP >= 0"
++    },
++    {
++      "item": 3,
++      "name": "GammaSP",
++      "value_type": "DOUBLE",
++      "default": 0.0,
++      "min": -2.0,
++      "max": 3.0,
++      "dimension": "1",
++      "comment": "-2 <= GammaSP <= 3"
++    },
++    {
++      "item": 4,
++      "name": "ShiftSP",
++      "value_type": "DOUBLE",
++      "default": 0.0,
++      "min": 0.0,
++      "max": 1000.0,
++      "dimension": "1",
++      "comment": "0 = Spiteri model; > 0 = Land parameter C for the Carlson model (flowing saturation formulation)"
++    },
++    {
++      "item": 5,
++      "name": "REMOB_FAC",
++      "value_type": "DOUBLE",
++      "default": 1.0,
++      "min": 0.0,
++      "dimension": "1",
++      "comment": "REMOB_FAC > 0, typically 1-2; multiplies BetaSP and adjusts GammaSP (1 = no remobilization)"
++    }
++  ]
++}
+diff --git a/opm/input/eclipse/share/keywords/keyword_list.cmake b/opm/input/eclipse/share/keywords/keyword_list.cmake
+index bd5d94d..26d1a32 100644
+--- a/opm/input/eclipse/share/keywords/keyword_list.cmake
++++ b/opm/input/eclipse/share/keywords/keyword_list.cmake
+@@ -1235,6 +1235,7 @@ set( keywords
+      900_OPM/S/SOURCE
+      900_OPM/S/SOXYG
+      900_OPM/S/SPECIES
++     900_OPM/S/SPHYST
+      900_OPM/S/SPIDER
+      900_OPM/S/SPOLYMW
+      900_OPM/S/STREQUIL
+diff --git a/opm/material/fluidmatrixinteractions/EclHysteresisConfig.hpp b/opm/material/fluidmatrixinteractions/EclHysteresisConfig.hpp
+index 9c2f29e..5e13a57 100644
+--- a/opm/material/fluidmatrixinteractions/EclHysteresisConfig.hpp
++++ b/opm/material/fluidmatrixinteractions/EclHysteresisConfig.hpp
+@@ -84,12 +84,15 @@ public:
+      *    phase and the drainage curve for the relperm of the wetting phase
+      * 3: use the Killough model for relative permeability hysteresis of the non-wetting
+      *    phase and the imbibition curve for the relperm of the wetting phase
++     * 10: use the Spiteri et al. (2005) trapping and hysteresis model (ShiftSP = 0) or the
++     *    Carlson model in flowing saturation form (ShiftSP > 0) for the non-wetting phase,
++     *    with parameters from the SPHYST keyword, and the drainage curve for the wetting phase
+      */
+     void setKrHysteresisModel(int value)
+     { krHysteresisModel_ = value; }
+ 
+     bool enableWettingHysteresis() const
+-    { return enableHysteresis() && krHysteresisModel_ >= 4; }
++    { return enableHysteresis() && krHysteresisModel_ >= 4 && krHysteresisModel_ != 10; }
+ 
+     bool enableNonWettingHysteresis() const
+     { return enableHysteresis() && krHysteresisModel_ >= 0; }
+@@ -100,6 +103,7 @@ public:
+      * -1: relperm hysteresis is disabled
+      * 0/1: use the Carlson model for relative permeability hysteresis
+      * 2/3: use the Killough model for relative permeability hysteresis
++     * 10: use the Spiteri/Carlson model with parameters from the SPHYST keyword
+      */
+     int krHysteresisModel() const
+     { return krHysteresisModel_; }
+diff --git a/opm/material/fluidmatrixinteractions/EclHysteresisTwoPhaseLaw.hpp b/opm/material/fluidmatrixinteractions/EclHysteresisTwoPhaseLaw.hpp
+index fc20e12..faecebf 100644
+--- a/opm/material/fluidmatrixinteractions/EclHysteresisTwoPhaseLaw.hpp
++++ b/opm/material/fluidmatrixinteractions/EclHysteresisTwoPhaseLaw.hpp
+@@ -291,7 +291,8 @@ public:
+         if (!params.config().enableHysteresis() || params.config().krHysteresisModel() < 0)
+             return EffectiveLaw::template twoPhaseSatKrw<Evaluation, Args...>(params.drainageParams(), Sw);
+ 
+-        if (params.config().krHysteresisModel() == 0 || params.config().krHysteresisModel() == 2)
++        if (params.config().krHysteresisModel() == 0 || params.config().krHysteresisModel() == 2
++            || params.config().krHysteresisModel() == 10)
+             // use drainage curve for wetting phase
+             return EffectiveLaw::template twoPhaseSatKrw<Evaluation, Args...>(params.drainageParams(), Sw);
+ 
+@@ -492,6 +493,58 @@ public:
+             return EffectiveLaw::template twoPhaseSatKrn<Evaluation, Args...>(params.imbibitionParams(),
+                                                                               Sw + params.deltaSwImbKrn());
+         }
++        // Spiteri (krHysteresisModel = 10, ShiftSP = 0)
++        if (params.config().krHysteresisModel() == 10 && params.spiteriShift() == 0) {
++            // For primary drainage
++            if (params.Snhy() < 0.0 || (1.0 - Sw) >= params.Snhy() - 1e-10) {
++                return EffectiveLaw::template twoPhaseSatKrn<Evaluation, Args...>(params.drainageParams(), Sw);
++            }
++
++            // Spiteri hysteresis model - parameters from SPHYST
++            const Scalar epsilon = 1e-12;
++            const Evaluation SnFree = max(1.0 - Sw - params.Sncrt(), epsilon);
++            const Evaluation SnHist = 1.0 - Sw - params.Snhy();
++            const Evaluation X = SnFree + params.spiteriGamma() * SnFree * SnHist;
++
++            // Early exit for near-zero X or if Sn below trapped saturation
++            if (abs(X) < epsilon || (1.0 - Sw) < params.Sncrt()) {
++                return EffectiveLaw::template twoPhaseSatKrn<Evaluation, Args...>(params.drainageParams(), 1.0);
++            }
++
++            const Evaluation a = params.spiteriAlpha() - 1.0;
++            const Evaluation disc = max(a * a + 4.0 * params.spiteriBeta() * X, epsilon);
++            const Evaluation denom = sqrt(disc) - a;
++
++            // Calculate Snf
++            Evaluation Snf = (abs(denom) < epsilon) ? Evaluation(0.0) : (2.0 * X) / denom;
++
++            if (Snf >= params.Snhy()) {
++                return EffectiveLaw::template twoPhaseSatKrn<Evaluation, Args...>(params.drainageParams(), Sw);
++            }
++
++            Snf = max(0.0, min(1.0 - Sw, Snf));
++            return EffectiveLaw::template twoPhaseSatKrn<Evaluation, Args...>(params.drainageParams(), 1.0 - Snf);
++        } else if (params.config().krHysteresisModel() == 10 && params.spiteriShift() != 0) {
++            // Carlson, flowing saturation formulation (krHysteresisModel = 10, ShiftSP = Land C > 0)
++            // For primary drainage
++            if (params.Snhy() < 0.0 || (1.0 - Sw) >= params.Snhy() - 1e-10) {
++                return EffectiveLaw::template twoPhaseSatKrn<Evaluation, Args...>(params.drainageParams(), Sw);
++            }
++            const Scalar epsilon = 1e-12;
++            const Evaluation SnFree = max(1.0 - Sw - params.Sncrt(), epsilon);
++
++            // Calculate Snf
++            Evaluation Snf = 0.5 * (SnFree + sqrt(SnFree * SnFree + 4.0 * SnFree / params.spiteriShift()));
++            // Alternative used in CMG IMEX:
++            // Snf = SnFree * params.Snhy() / (params.Snhy() - params.Sncrt());
++            Snf = max(0.0, min(1.0 - Sw, Snf));
++
++            if (Snf >= params.Snhy()) {
++                return EffectiveLaw::template twoPhaseSatKrn<Evaluation, Args...>(params.drainageParams(), Sw);
++            } else {
++                return EffectiveLaw::template twoPhaseSatKrn<Evaluation, Args...>(params.drainageParams(), 1.0 - Snf);
++            }
++        }
+ 
+         // Killough
+         assert(params.config().krHysteresisModel() == 2 || params.config().krHysteresisModel() == 3 || params.config().krHysteresisModel() == 4);
+diff --git a/opm/material/fluidmatrixinteractions/EclHysteresisTwoPhaseLawParams.hpp b/opm/material/fluidmatrixinteractions/EclHysteresisTwoPhaseLawParams.hpp
+index 60bdd46..676a1bc 100644
+--- a/opm/material/fluidmatrixinteractions/EclHysteresisTwoPhaseLawParams.hpp
++++ b/opm/material/fluidmatrixinteractions/EclHysteresisTwoPhaseLawParams.hpp
+@@ -29,6 +29,8 @@
+ 
+ #include <opm/input/eclipse/EclipseState/WagHysteresisConfig.hpp>
+ 
++#include <opm/material/fluidmatrixinteractions/EclSphystGlobal.hpp>
++
+ #include <opm/material/common/EnsureFinalized.hpp>
+ #include <opm/material/common/MathToolbox.hpp>
+ #include <opm/material/fluidmatrixinteractions/EclEpsConfig.hpp>
+@@ -212,6 +214,75 @@ public:
+         return result;
+     }
+ 
++    // ===============================================================
++    // SPHYST support (krHysteresisModel = 10, Spiteri et al. 2005).
++    // Raw keyword values, from the global storage set in readDeck.cpp.
++    // ===============================================================
++    bool sphystEnabled() const
++    {
++        return Opm::EclSphystGlobal::enabled;
++    }
++
++    double alphaSP() const
++    {
++        return Opm::EclSphystGlobal::alphaSP;
++    }
++
++    double betaSP() const
++    {
++        return Opm::EclSphystGlobal::betaSP;
++    }
++
++    double gammaSP() const
++    {
++        return Opm::EclSphystGlobal::gammaSP;
++    }
++
++    double shiftSP() const
++    {
++        return Opm::EclSphystGlobal::shiftSP;
++    }
++
++    double remobFac() const
++    {
++        return Opm::EclSphystGlobal::remobFac;
++    }
++
++    // Parameters used in the Spiteri equations. Remobilization (REMOB_FAC)
++    // scales BetaSP and adjusts GammaSP; AlphaSP (initial slope) is unchanged.
++    Scalar spiteriAlpha() const
++    {
++        assert(sphystEnabled() && "SPHYST keyword is required for krHysteresisModel=10 (AlphaSP)");
++        return Scalar(alphaSP());
++    }
++
++    // BetaSP is scaled by REMOB_FAC: beta_nt = REMOB_FAC * beta_t
++    Scalar spiteriBeta() const
++    {
++        assert(sphystEnabled() && "SPHYST keyword is required for krHysteresisModel=10 (BetaSP)");
++        return Scalar(betaSP() * remobFac());
++    }
++
++    // GammaSP is gamma_t. gamma_nt = gamma_t + correction; the correction is
++    // exactly 0 for REMOB_FAC = 1. BetaSP is beta_t (unscaled), Snmaxd() = Sgi,max.
++    Scalar spiteriGamma() const
++    {
++        assert(sphystEnabled() && "SPHYST keyword is required for krHysteresisModel=10 (GammaSP)");
++
++        return Scalar(gammaSP()
++            + (remobFac() - 1.0) * betaSP()
++              * (gammaSP() * (1.0 - alphaSP()) * Snmaxd() + 2.0)
++            / ( (1.0 - alphaSP() + 2.0 * betaSP() * Snmaxd())
++              * (1.0 - alphaSP() + remobFac() * betaSP() * Snmaxd()) ));
++    }
++
++    Scalar spiteriShift() const
++    {
++        assert(sphystEnabled() && "SPHYST keyword is required for krHysteresisModel=10 (ShiftSP)");
++        return Scalar(shiftSP());
++    }
++    // ===============================================================
++
+     /*!
+      * \brief Calculate all dependent quantities once the independent
+      *        quantities of the parameter object have been set.
+@@ -219,7 +290,7 @@ public:
+     void finalize()
+     {
+         if (config().enableHysteresis()) {
+-            if (config().krHysteresisModel() == 2 || config().krHysteresisModel() == 3 || config().krHysteresisModel() == 4 || config().pcHysteresisModel() == 0) {
++            if (config().krHysteresisModel() == 2 || config().krHysteresisModel() == 3 || config().krHysteresisModel() == 4 || config().krHysteresisModel() == 10 || config().pcHysteresisModel() == 0) {
+                 C_ = 1.0/(Sncri_ - Sncrd_ + saturationEpsilon_) - 1.0/(Snmaxd_ - Sncrd_);
+                 curvatureCapPrs_ =  config().curvatureCapPrs();
+             }
+@@ -274,7 +345,7 @@ public:
+ 
+         if (!config().enableHysteresis())
+             return;
+-        if (config().krHysteresisModel() == 2 || config().krHysteresisModel() == 3 || config().krHysteresisModel() == 4 || config().pcHysteresisModel() == 0 || gasOilHysteresisWAG()) {
++        if (config().krHysteresisModel() == 2 || config().krHysteresisModel() == 3 || config().krHysteresisModel() == 4 || config().krHysteresisModel() == 10 || config().pcHysteresisModel() == 0 || gasOilHysteresisWAG()) {
+             Swco_ = info.Swl;
+             if (twoPhaseSystem == EclTwoPhaseSystemType::GasOil) {
+                 Sncrd_ = info.Sgcr + info.Swl;
+@@ -546,7 +617,7 @@ public:
+ 
+     Scalar SwTrapped() const
+     {
+-        if( config().krHysteresisModel() == 0 || config().krHysteresisModel() == 2)
++        if( config().krHysteresisModel() == 0 || config().krHysteresisModel() == 2 || config().krHysteresisModel() == 10)
+             return Swcrd_;
+ 
+         if( config().krHysteresisModel() == 1 || config().krHysteresisModel() == 3)
+@@ -1073,6 +1144,20 @@ private:
+             else {
+                 Sncrt_ = Sncrd_;
+             }
++        } else if (config().krHysteresisModel() == 10) {
++            // Spiteri trapping model using the SPHYST parameters
++            const Scalar snhy = 1.0 - krnSwMdc_;
++            if (snhy > Sncrd_) {
++                if (spiteriShift() == Scalar(0.0)) {
++                    // Option 1: The original Spiteri trapping function
++                    Sncrt_ = max(Scalar(0.0), min(snhy, snhy * (spiteriAlpha() - spiteriBeta() * snhy)));
++                } else {
++                    // Option 2: Land trapping function for Carlson
++                    Sncrt_ = snhy / (1.0 + spiteriShift() * snhy);
++                }
++            } else {
++                Sncrt_ = Sncrd_;
++            }
+         }
+ 
+         if (config().krHysteresisModel() == 4) {
+diff --git a/opm/material/fluidmatrixinteractions/EclSphystGlobal.hpp b/opm/material/fluidmatrixinteractions/EclSphystGlobal.hpp
+new file mode 100644
+index 0000000..f00a780
+--- /dev/null
++++ b/opm/material/fluidmatrixinteractions/EclSphystGlobal.hpp
+@@ -0,0 +1,36 @@
++// -*- mode: C++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*-
++// vi: set et ts=4 sw=4 sts=4:
++/*
++  Copyright 2026 Ibrahim Alobaidan, Imperial College London
++
++  This file is part of the Open Porous Media project (OPM).
++
++  OPM is free software: you can redistribute it and/or modify
++  it under the terms of the GNU General Public License as published by
++  the Free Software Foundation, either version 3 of the License, or
++  (at your option) any later version.
++
++  OPM is distributed in the hope that it will be useful,
++  but WITHOUT ANY WARRANTY; without even the implied warranty of
++  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++  GNU General Public License for more details.
++
++  You should have received a copy of the GNU General Public License
++  along with OPM.  If not, see <http://www.gnu.org/licenses/>.
++*/
++#pragma once
++
++namespace Opm {
++
++// SPHYST keyword values (krHysteresisModel = 10). Set in readDeck.cpp on the
++// I/O rank, broadcast to all MPI ranks, and read by EclHysteresisTwoPhaseLawParams.
++struct EclSphystGlobal {
++    inline static bool   enabled  = false;
++    inline static double alphaSP  = 0.0;
++    inline static double betaSP   = 0.0;
++    inline static double gammaSP  = 0.0;
++    inline static double shiftSP  = 0.0;
++    inline static double remobFac = 1.0;   // REMOB_FAC
++};
++
++} // namespace Opm
