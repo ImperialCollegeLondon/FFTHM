@@ -6,6 +6,8 @@ gas remobilization caused by Ostwald ripening.
 
 [Paper version (v1.0)](https://github.com/ImperialCollegeLondon/FFTHM/releases/tag/v1.0) · [Workflow (PDF)](FFTHM.pdf) · [SPHYST reference](SPHYST_Keyword_Reference.pdf) · [Installation](#installation) · [Licences](#licences)
 
+**Forks for OPM pull requests** · [FFTHM-opm-common](https://github.com/ImperialCollegeLondon/FFTHM-opm-common) · [FFTHM-opm-simulators](https://github.com/ImperialCollegeLondon/FFTHM-opm-simulators)
+
 [![FFTHM workflow from pore-scale measurements and reservoir data through OPM Flow to field-scale analysis](FFTHM.png)](FFTHM.pdf)
 
 ## Model
